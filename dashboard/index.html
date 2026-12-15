@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="比較 Linux Workqueue 的 FIFO 理論排程與 eBPF 實測結果。">
+<title>WQScope｜Workqueue 延遲比較</title>
+<style>
+:root {
+  color-scheme: light;
+  --ink: #13253b;
+  --muted: #4f6178;
+  --line: #d7e0eb;
+  --surface: #fff;
+  --background: #edf2f8;
+  --blue: #1644b6;
+  --blue-dark: #103171;
+  --blue-soft: #ebf1ff;
+  --wait: #aabbd3;
+  --fast: #2858cf;
+  --slow: #b45311;
+  --slow-soft: #fef1e5;
+  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--background); color: var(--ink); font: 1rem/1.5 system-ui, "Microsoft JhengHei", sans-serif; }
+main { width: min(100% - 3rem, 1280px); margin: auto; padding: 2.2rem 0 3rem; }
+button, select, input { font: inherit; }
+button { cursor: pointer; }
+button, select, input[type=number] { border: 1px solid #aebdd0; background: var(--surface); color: var(--ink); }
+button, select, input[type=number] { min-height: 2.5rem; border-radius: .52rem; padding: .4rem .7rem; }
+button:hover { background: var(--blue-soft); }
+:focus-visible { outline: 3px solid #4275e2; outline-offset: 3px; }
+button:disabled, select:disabled { opacity: .55; cursor: default; }
+[hidden] { display: none !important; }
+h1, h2, p { margin: 0; }
+h1 { margin: .2rem 0 .35rem; font-size: clamp(1.9rem, 4vw, 3rem); letter-spacing: -.025em; line-height: 1.2; }
+h2 { font-size: 1.12rem; line-height: 1.3; }
+.hero { display: flex; align-items: end; justify-content: space-between; gap: 1.2rem; margin-bottom: 1.4rem; }
+.wordmark { color: var(--blue-dark); font: 700 .87rem/1.4 var(--mono); letter-spacing: .07em; }
+.subtitle, .note { color: var(--muted); }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.actions button { white-space: nowrap; font-size: .875rem; }
+.primary { background: var(--blue); border-color: var(--blue); color: white; font-weight: 650; }
+.primary:hover { background: var(--blue-dark); }
+.sheet { background: var(--surface); border: 1px solid var(--line); border-radius: .9rem; box-shadow: 0 2px 5px #17315508; }
+.settings { display: grid; grid-template-columns: minmax(0, 1fr) minmax(18rem, .78fr); }
+.scene, .measurement { padding: 1rem 1.15rem; }
+.measurement { border-left: 1px solid var(--line); }
+.section-label { display: block; color: var(--ink); margin-bottom: .5rem; font-size: .91rem; font-weight: 700; }
+.positions { display: flex; flex-wrap: wrap; gap: .28rem; }
+.positions button { width: 2.45rem; padding: 0; font-family: var(--mono); }
+.positions button[aria-pressed=true] { background: var(--slow-soft); color: #813807; border-color: #bd601f; font-weight: 800; }
+.params { display: flex; flex-wrap: wrap; gap: .65rem 1rem; margin-top: .75rem; }
+.params label { display: flex; gap: .35rem; align-items: center; color: var(--muted); font-size: .875rem; }
+.params input { width: 4.5rem; min-height: 2rem; padding: .2rem .4rem; font-family: var(--mono); }
+.source { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
+.source select { width: 100%; font-size: .875rem; }
+.note { font-size: .875rem; margin-top: .5rem; }
+.status { min-height: 1.25em; }
+.error { color: #9b271d; font-weight: 650; }
+.heading { display: flex; justify-content: space-between; align-items: baseline; gap: .8rem; flex-wrap: wrap; margin: 1.25rem 0 .55rem; }
+.legend, .legend span { display: flex; align-items: center; gap: .4rem; }
+.legend { gap: .9rem; flex-wrap: wrap; color: var(--muted); font-size: .875rem; }
+.swatch { width: .88rem; height: .6rem; border-radius: .15rem; }
+.wait { background: var(--wait); }
+.fast { background: var(--fast); }
+.slow { background: var(--slow); }
+.charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; }
+.chart { padding: 1rem 1.05rem .85rem; min-width: 0; }
+.chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.chart-tag { background: var(--blue-soft); color: var(--blue-dark); font-size: .8rem; border-radius: .35rem; padding: .14rem .45rem; }
+.kpis { margin: .75rem 0 .6rem; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+.kpi { background: #f1f5fa; padding: .47rem .62rem; border-radius: .48rem; }
+.kpi span { display: block; color: var(--muted); font-size: .83rem; }
+.kpi strong { font: 700 clamp(1.05rem, 2.2vw, 1.36rem)/1.5 var(--mono); white-space: nowrap; }
+.timeline-row { display: grid; grid-template-columns: 2.1rem minmax(4rem, 1fr) 4.05rem 4rem; gap: .45rem; align-items: center; text-align: right; }
+.axis { margin: .3rem 0; font-size: .75rem; color: var(--muted); }
+.axis-labels { display: flex; justify-content: space-between; gap: .2rem; font-family: var(--mono); }
+.job { min-height: 1.68rem; width: 100%; border: 0; border-radius: .2rem; padding: .14rem 0; background: transparent; font: .78rem var(--mono); }
+.job[aria-pressed=true] { background: #e9effb; }
+.job-code { text-align: left; padding-left: .28rem; }
+.job.is-slow .job-code { color: #8a400d; font-weight: 800; }
+.track { height: .7rem; background: repeating-linear-gradient(to right, #dce5f0 0 1px, transparent 1px 25%), #f2f5fa; position: relative; border-radius: .14rem; overflow: hidden; }
+.segment { height: 100%; position: absolute; }
+.empty { min-height: 19rem; display: grid; align-content: center; gap: .45rem; text-align: center; color: var(--muted); padding: 1rem; }
+.empty strong { color: var(--ink); }
+.details { margin-top: .85rem; padding: .8rem 1rem; }
+.job-summary { display: flex; gap: .5rem 1rem; flex-wrap: wrap; align-items: baseline; }
+.job-summary span { color: var(--muted); font-size: .9rem; }
+.evidence { display: grid; grid-template-columns: minmax(15rem, 1.25fr) minmax(0, 2fr); gap: 1rem; padding: 1rem 1.15rem; margin-top: 1rem; }
+.evidence-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .65rem; }
+.evidence-metrics strong { display: block; font: 700 clamp(1rem, 2.15vw, 1.45rem)/1.4 var(--mono); color: var(--blue-dark); }
+.evidence-metrics span { font-size: .83rem; color: var(--muted); }
+.reproduce { margin-top: .8rem; font-size: .9rem; color: var(--muted); }
+.reproduce summary { cursor: pointer; width: fit-content; color: var(--blue-dark); font-weight: 650; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: .7rem .8rem; border: 1px solid var(--line); border-radius: .55rem; background: var(--surface); color: var(--ink); font-size: .8rem; }
+@media (max-width: 860px) {
+  main { width: min(100% - 1.5rem, 1280px); padding-top: 1.2rem; }
+  .hero { align-items: start; flex-direction: column; }
+  .settings { grid-template-columns: 1fr; }
+  .measurement { border-left: 0; border-top: 1px solid var(--line); }
+  .charts { grid-template-columns: 1fr; }
+  .evidence { grid-template-columns: 1fr; }
+}
+@media (max-width: 420px) {
+  .chart { padding-inline: .65rem; }
+  .timeline-row { grid-template-columns: 1.8rem minmax(3rem, 1fr) 3.35rem 3.35rem; gap: .32rem; }
+  .positions button { width: 2.25rem; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="hero">
+    <div>
+      <p class="wordmark">WQScope / Linux Workqueue</p>
+      <h1>一筆慢工作，讓誰多等了多久？</h1>
+      <p class="subtitle">依序執行的工作佇列。先推算每筆等待，再用 eBPF 實測對照。</p>
+    </div>
+    <div class="actions">
+      <button id="export-scenario" type="button">匯出情境 JSON</button>
+      <button id="export-model" type="button">匯出預測 CSV</button>
+    </div>
+  </header>
+
+  <section class="sheet settings" aria-label="實驗設定">
+    <div class="scene">
+      <p class="section-label" id="position-label">慢工作位置</p>
+      <div class="positions" id="positions" role="group" aria-labelledby="position-label"></div>
+      <div class="params">
+        <label>工作數 <input id="job-count" type="number" value="10" min="1" max="10" step="1" required></label>
+        <label>快工作 ms <input id="fast-ms" type="number" value="20" min=".1" max="10000" step=".1" required></label>
+        <label>慢工作 ms <input id="slow-ms" type="number" value="250" min=".1" max="10000" step=".1" required></label>
+      </div>
+      <p id="model-status" class="note status" aria-live="polite">FIFO 模型假設同時入列，回呼依序連續執行。</p>
+    </div>
+    <div class="measurement">
+      <label class="section-label" for="run-picker">實測批次</label>
+      <div class="source">
+        <select id="run-picker"></select>
+        <button class="primary" id="import-csv" type="button">匯入 CSV</button>
+        <input id="file-picker" type="file" accept=".csv,text/csv" multiple hidden>
+      </div>
+      <p class="note status" id="import-status" role="status">內建 Phase 6 的 20 輪原始量測。</p>
+      <p class="note" id="run-status"></p>
+    </div>
+  </section>
+
+  <div class="heading">
+    <h2>逐筆時間軸</h2>
+    <div class="legend" aria-label="時間軸圖例">
+      <span><i class="swatch wait"></i>排隊等待</span>
+      <span><i class="swatch fast"></i>快工作回呼</span>
+      <span><i class="swatch slow"></i>慢工作回呼</span>
+    </div>
+  </div>
+  <section class="charts" aria-label="預測與實測時間軸">
+    <article class="sheet chart" id="predicted"></article>
+    <article class="sheet chart" id="measured"></article>
+  </section>
+  <section class="sheet details" id="job-details" aria-label="工作詳細資料" aria-live="polite"></section>
+
+  <section class="sheet evidence" aria-labelledby="evidence-title">
+    <div>
+      <h2 id="evidence-title">慢工作置前與置尾</h2>
+      <p class="note" id="evidence-note">Phase 6 固定先測置前，再測置尾。每組 10 輪。</p>
+    </div>
+    <div class="evidence-metrics" id="evidence-metrics"></div>
+  </section>
+
+  <details class="reproduce">
+    <summary>查看同一情境的 VM 量測指令</summary>
+    <p class="note" id="command-note"></p>
+    <pre id="commands"></pre>
+  </details>
+</main>
+<script type="application/json" id="recorded-runs">[{"id":"phase6_pos1_20261215_164357","pos":1,"jobs":[[1,"529750364344","529750493521","530009209024"],[2,"529750403008","530009342726","530031211340"],[3,"529750403319","530031327892","530054149109"],[4,"529750403617","530054284212","530076075462"],[5,"529750403842","530076203637","530098368220"],[6,"529750404062","530098490008","530120249042"],[7,"529750404310","530120365592","530142783341"],[8,"529750404672","530142907553","530164243177"],[9,"529750404908","530164357956","530186315992"],[10,"529750405049","530186443945","530208178562"]],"pair":1},{"id":"phase6_pos10_20261215_171101","pos":10,"jobs":[[1,"2130611254907","2130611269962","2130632080182"],[2,"2130611260951","2130632163117","2130655114985"],[3,"2130611261697","2130655203226","2130679173193"],[4,"2130611261945","2130679256089","2130701206917"],[5,"2130611262408","2130701313642","2130724076353"],[6,"2130611262701","2130724159288","2130750495758"],[7,"2130611262841","2130751099790","2130774383759"],[8,"2130611263094","2130774467902","2130796302648"],[9,"2130611263222","2130796412057","2130818633924"],[10,"2130611263449","2130818716847","2131078558905"]],"pair":1},{"id":"phase6_pos1_20261215_172118","pos":1,"jobs":[[1,"2750712752735","2750712907159","2750968110862"],[2,"2750712826409","2750968247574","2750990625561"],[3,"2750712827421","2750990766392","2751012388565"],[4,"2750712827845","2751012972324","2751034314641"],[5,"2750712828075","2751034419302","2751056566798"],[6,"2750712828297","2751056674814","2751078228622"],[7,"2750712828618","2751078387389","2751100328825"],[8,"2750712828974","2751100412045","2751122402148"],[9,"2750712829291","2751122502073","2751144403074"],[10,"2750712829535","2751144505281","2751166375620"]],"pair":2},{"id":"phase6_pos10_20261215_172233","pos":10,"jobs":[[1,"2828292104490","2828292183175","2828315771376"],[2,"2828292132117","2828316356528","2828341403460"],[3,"2828292132432","2828341748447","2828363781598"],[4,"2828292132672","2828364089567","2828386860692"],[5,"2828292132891","2828387098615","2828409504917"],[6,"2828292133110","2828409623116","2828431096733"],[7,"2828292133243","2828431210913","2828453892804"],[8,"2828292133376","2828454012251","2828477152218"],[9,"2828292133639","2828477307499","2828499112907"],[10,"2828292133770","2828499236562","2828765050892"]],"pair":2},{"id":"phase6_pos1_20261215_172431","pos":1,"jobs":[[1,"2940260920174","2940260931801","2940520188566"],[2,"2940260925763","2940520464271","2940542286226"],[3,"2940260926009","2940542397360","2940565297225"],[4,"2940260926234","2940565407251","2940588649640"],[5,"2940260926401","2940589097965","2940612405336"],[6,"2940260926542","2940612517545","2940634055667"],[7,"2940260926775","2940634159159","2940657605038"],[8,"2940260927006","2940657720369","2940679666543"],[9,"2940260927154","2940680280907","2940702416012"],[10,"2940260927401","2940702554662","2940735177931"]],"pair":3},{"id":"phase6_pos10_20261215_172536","pos":10,"jobs":[[1,"3004770545900","3004770675969","3004792298600"],[2,"3004770574833","3004792594165","3004814085027"],[3,"3004770575337","3004814168459","3004836101661"],[4,"3004770575478","3004836186876","3004858333905"],[5,"3004770575700","3004858418377","3004880722227"],[6,"3004770575985","3004880813794","3004902194818"],[7,"3004770576145","3004902282250","3004924334937"],[8,"3004770576276","3004924423451","3004946680621"],[9,"3004770576406","3004947089366","3004970075141"],[10,"3004770576647","3004970173277","3005224068970"]],"pair":3},{"id":"phase6_pos1_20261215_172639","pos":1,"jobs":[[1,"3068996207591","3068996287477","3069249115011"],[2,"3068996243052","3069249201193","3069271119363"],[3,"3068996243431","3069271202196","3069293153932"],[4,"3068996243774","3069293237722","3069315577354"],[5,"3068996244020","3069315660179","3069338722984"],[6,"3068996244306","3069338805997","3069360090771"],[7,"3068996244539","3069360173335","3069382184455"],[8,"3068996244671","3069382275436","3069408065698"],[9,"3068996244807","3069408147635","3069431109787"],[10,"3068996245029","3069431196512","3069453292301"]],"pair":4},{"id":"phase6_pos10_20261215_172732","pos":10,"jobs":[[1,"3126148123205","3126148131907","3126170245027"],[2,"3126148127266","3126170345559","3126192104610"],[3,"3126148127557","3126192217430","3126216233188"],[4,"3126148127691","3126216348621","3126238836872"],[5,"3126148127826","3126238949640","3126266564093"],[6,"3126148127957","3126267012908","3126288338309"],[7,"3126148128090","3126288538406","3126310364184"],[8,"3126148128224","3126310476105","3126333049063"],[9,"3126148128418","3126333165776","3126356436821"],[10,"3126148128548","3126356569343","3126612341809"]],"pair":4},{"id":"phase6_pos1_20261215_172843","pos":1,"jobs":[[1,"3193088372353","3193088613545","3193344525584"],[2,"3193088376660","3193344650311","3193366995303"],[3,"3193088376919","3193367098970","3193389143655"],[4,"3193088377128","3193389255673","3193412663167"],[5,"3193088377351","3193412913557","3193434383422"],[6,"3193088377552","3193434498917","3193457455920"],[7,"3193088377712","3193457574302","3193479926636"],[8,"3193088377928","3193480028400","3193504464977"],[9,"3193088378145","3193504572817","3193527414217"],[10,"3193088378285","3193527522326","3193549703963"]],"pair":5},{"id":"phase6_pos10_20261215_172946","pos":10,"jobs":[[1,"3255651342479","3255651355189","3255680078888"],[2,"3255651345980","3255680191790","3255703790098"],[3,"3255651346245","3255703913824","3255730401578"],[4,"3255651346469","3255730588272","3255757378103"],[5,"3255651346687","3255757485431","3255780200874"],[6,"3255651346927","3255780304958","3255802804745"],[7,"3255651347071","3255802912576","3255825019155"],[8,"3255651347221","3255825183987","3255848030274"],[9,"3255651347442","3255848147301","3255878788103"],[10,"3255651347696","3255878895580","3256136565818"]],"pair":5},{"id":"phase6_pos1_20261215_173453","pos":1,"jobs":[[1,"3562819259567","3562819411657","3563073267091"],[2,"3562819298612","3563073343057","3563096944047"],[3,"3562819299010","3563097071880","3563121807255"],[4,"3562819299148","3563121912190","3563143249755"],[5,"3562819299376","3563143353811","3563165532227"],[6,"3562819299514","3563165642015","3563187635616"],[7,"3562819299653","3563187747847","3563213024060"],[8,"3562819299870","3563213148559","3563239935458"],[9,"3562819300007","3563240039121","3563262677481"],[10,"3562819300136","3563262793345","3563285970254"]],"pair":6},{"id":"phase6_pos10_20261215_173547","pos":10,"jobs":[[1,"3615117842926","3615119334690","3615141682875"],[2,"3615117882348","3615141848585","3615163580514"],[3,"3615117882702","3615163696292","3615185331896"],[4,"3615117883195","3615185465717","3615207559583"],[5,"3615117883461","3615207666154","3615235041607"],[6,"3615117883706","3615235186247","3615265775075"],[7,"3615117883923","3615265883495","3615296962179"],[8,"3615117884141","3615297071084","3615318177373"],[9,"3615117884277","3615318277845","3615340263679"],[10,"3615117884427","3615340372257","3615592136060"]],"pair":6},{"id":"phase6_pos1_20261215_173643","pos":1,"jobs":[[1,"3674013182006","3674013515742","3674272458491"],[2,"3674013212654","3674272580831","3674294495944"],[3,"3674013213005","3674294603640","3674316627167"],[4,"3674013213264","3674316760684","3674339065147"],[5,"3674013213471","3674339193657","3674361867220"],[6,"3674013213702","3674362095435","3674385395172"],[7,"3674013213837","3674385508403","3674407899459"],[8,"3674013213984","3674408005063","3674429566527"],[9,"3674013214196","3674429677054","3674451725012"],[10,"3674013214448","3674451847608","3674473465345"]],"pair":7},{"id":"phase6_pos10_20261215_173738","pos":10,"jobs":[[1,"3725684316271","3725684329844","3725708515763"],[2,"3725684321887","3725708634196","3725730998262"],[3,"3725684322135","3725731106615","3725753736252"],[4,"3725684322261","3725753869186","3725775506673"],[5,"3725684322480","3725775615718","3725797342224"],[6,"3725684322609","3725797499213","3725819298941"],[7,"3725684322886","3725819562889","3725842736576"],[8,"3725684323018","3725842846262","3725874430750"],[9,"3725684323150","3725874540168","3725903090428"],[10,"3725684323277","3725903213203","3726165697517"]],"pair":7},{"id":"phase6_pos1_20261215_173907","pos":1,"jobs":[[1,"3814653511633","3814653567130","3814912804107"],[2,"3814653545418","3814912896109","3814935433639"],[3,"3814653545935","3814935518707","3814957703856"],[4,"3814653546149","3814957872875","3814980758198"],[5,"3814653546283","3814980871176","3815003129231"],[6,"3814653546418","3815003222646","3815025741285"],[7,"3814653546551","3815025824987","3815048970280"],[8,"3814653546758","3815049058215","3815072288403"],[9,"3814653546887","3815072374576","3815094265904"],[10,"3814653547019","3815094345953","3815116655054"]],"pair":8},{"id":"phase6_pos10_20261215_173958","pos":10,"jobs":[[1,"3866333153465","3866333164738","3866356331585"],[2,"3866333157408","3866356433454","3866378536701"],[3,"3866333157651","3866378656759","3866400634162"],[4,"3866333157884","3866400749028","3866422203792"],[5,"3866333158222","3866422323306","3866444480814"],[6,"3866333158444","3866444587469","3866466488663"],[7,"3866333158573","3866466599095","3866488204741"],[8,"3866333158705","3866488590324","3866514797293"],[9,"3866333158921","3866514914601","3866536690898"],[10,"3866333159131","3866536865602","3866792131353"]],"pair":8},{"id":"phase6_pos1_20261215_174057","pos":1,"jobs":[[1,"3925302830373","3925303005959","3925561546046"],[2,"3925302955042","3925561668229","3925583320086"],[3,"3925302955431","3925583423778","3925606663030"],[4,"3925302955683","3925606777302","3925630087257"],[5,"3925302956050","3925630204288","3925654519914"],[6,"3925302956290","3925654654481","3925677505733"],[7,"3925302956519","3925677616309","3925700248733"],[8,"3925302956648","3925700362285","3925733997863"],[9,"3925302956781","3925734212396","3925756766611"],[10,"3925302956967","3925756881567","3925779371394"]],"pair":9},{"id":"phase6_pos10_20261215_174147","pos":10,"jobs":[[1,"3974833817244","3974833927220","3974856296512"],[2,"3974833847390","3974856404321","3974878770853"],[3,"3974833847737","3974878883330","3974902736791"],[4,"3974833847959","3974902844406","3974925066735"],[5,"3974833848180","3974925395047","3974950591383"],[6,"3974833848396","3974950702166","3974976399408"],[7,"3974833848623","3974976564745","3975001351799"],[8,"3974833848841","3975001460023","3975027628842"],[9,"3974833848973","3975027738709","3975051411754"],[10,"3974833849163","3975051521389","3975304186326"]],"pair":9},{"id":"phase6_pos1_20261215_174236","pos":1,"jobs":[[1,"4025221098863","4025221244294","4025472520303"],[2,"4025221126568","4025472637240","4025494370947"],[3,"4025221126877","4025494483871","4025518068005"],[4,"4025221127082","4025518167741","4025540189202"],[5,"4025221127298","4025540301623","4025564186027"],[6,"4025221127428","4025565484353","4025587390839"],[7,"4025221127556","4025587479426","4025609859191"],[8,"4025221128037","4025609947118","4025631223188"],[9,"4025221128252","4025631311673","4025653734561"],[10,"4025221128372","4025653820245","4025675245898"]],"pair":10},{"id":"phase6_pos10_20261215_174333","pos":10,"jobs":[[1,"4080837499939","4080837509322","4080860183547"],[2,"4080837504328","4080860297744","4080881179615"],[3,"4080837504563","4080881444047","4080903707858"],[4,"4080837504700","4080903829535","4080933884807"],[5,"4080837504833","4080933995639","4080961266416"],[6,"4080837504965","4080961366397","4080985422019"],[7,"4080837505180","4080985753773","4081009997611"],[8,"4080837505389","4081010246870","4081033058691"],[9,"4080837505512","4081033182670","4081060548212"],[10,"4080837505721","4081060663041","4081312460215"]],"pair":10}]</script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const runs = new Map();
+const initial = { jobs: 10, pos: 1, fast: 20, slow: 250 };
+let scene = { ...initial };
+let focusedJob = 1;
+let importVersion = 0;
+let activeId = "";
+const fmt = (value, digits = 2) => value === null ? "—" : value.toFixed(digits);
+const signed = (value) => (value > 0 ? "+" : "") + fmt(value);
+const mean = (values) => values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+
+function makeNode(tag, className, value) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (value !== undefined) node.textContent = value;
+  return node;
+}
+
+function synth(config) {
+  let time = 0;
+  return Array.from({ length: config.jobs }, (_, index) => {
+    const n = index + 1;
+    const slow = n === config.pos;
+    const start = time;
+    time += slow ? config.slow : config.fast;
+    return { n, slow, q: 0, s: start, e: time };
+  });
+}
+
+function validateRun(id, records, origin) {
+  if (!id || records.length < 1 || records.length > 10) throw Error("每個批次須包含 1 至 10 筆工作。");
+  records.sort((left, right) => left.n - right.n);
+  const slowJobs = records.filter((row) => row.slow);
+  if (slowJobs.length > 1) throw Error(id + " 的慢工作標記超過一筆。");
+  const pos = slowJobs[0]?.n ?? 0;
+  const zero = records[0].q;
+  const rows = records.map((row, index) => {
+    const previous = records[index - 1];
+    if (row.n !== index + 1 || row.q > row.s || row.s > row.e ||
+        (previous && (row.q < previous.q || row.s < previous.e)) ||
+        row.e - zero > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw Error(id + " 的第 " + (index + 1) + " 筆序號或時間戳不符合 FIFO。");
+    }
+    if (row.pos !== undefined && row.pos !== pos) throw Error(id + " 的慢工作位置與標記不一致。");
+    return {
+      n: row.n, slow: row.slow,
+      q: Number(row.q - zero) / 1e6,
+      s: Number(row.s - zero) / 1e6,
+      e: Number(row.e - zero) / 1e6,
+    };
+  });
+  return { id, pos, rows, origin };
+}
+
+function readCSV(text) {
+  const records = [];
+  let fields = [];
+  let value = "";
+  let quoted = false;
+  text = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '"' && text[i + 1] === '"') { value += '"'; i++; }
+      else if (c === '"') quoted = false;
+      else value += c;
+    } else if (c === '"' && value === "") quoted = true;
+    else if (c === ",") { fields.push(value.trim()); value = ""; }
+    else if (c === "\r" || c === "\n") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      fields.push(value.trim());
+      if (fields.some(Boolean)) records.push(fields);
+      fields = [];
+      value = "";
+    } else value += c;
+  }
+  if (quoted) throw Error("CSV 有尚未關閉的引號。");
+  fields.push(value.trim());
+  if (fields.some(Boolean)) records.push(fields);
+  return records;
+}
+
+function parseRuns(text) {
+  const [header = [], ...body] = readCSV(text);
+  const native = ["run_id", "job", "job_type", "queue_ns", "start_ns", "end_ns"];
+  const earlier = ["batch_id", "seq", "kind", "t_queue_ns", "t_start_ns", "t_end_ns"];
+  const columns = native.every((column) => header.includes(column)) ? native : earlier;
+  if (!columns.every((column) => header.includes(column))) {
+    throw Error("請選擇 WQScope 追蹤器輸出的實測 CSV。");
+  }
+  if (new Set(header).size !== header.length || !body.length) throw Error("CSV 欄名重複或缺少工作資料。");
+  const grouped = new Map();
+  const indexes = columns.map((column) => header.indexOf(column));
+  const posIndex = header.indexOf("slow_pos");
+  for (const [index, row] of body.entries()) {
+    const [id, job, kind, q, s, e] = indexes.map((i) => row[i]);
+    if (row.length !== header.length || !id || !/^\d+$/.test(job) ||
+        !["fast", "short", "slow"].includes(kind) || ![q, s, e].every((part) => /^\d{1,20}$/.test(part)) ||
+        (posIndex !== -1 && !/^\d+$/.test(row[posIndex]))) {
+      throw Error("CSV 第 " + (index + 2) + " 行的欄位或時間戳格式不符。");
+    }
+    if (!grouped.has(id)) grouped.set(id, []);
+    grouped.get(id).push({
+      n: Number(job), slow: kind === "slow",
+      pos: posIndex === -1 ? undefined : Number(row[posIndex]),
+      q: BigInt(q), s: BigInt(s), e: BigInt(e),
+    });
+  }
+  return Array.from(grouped, ([id, rows]) => validateRun(id, rows, "匯入實測"));
+}
+
+function metrics(rows) {
+  const slow = rows.find((row) => row.slow);
+  return {
+    fastWait: mean(rows.filter((row) => !row.slow).map((row) => row.s - row.q)),
+    slowWait: slow ? slow.s - slow.q : null,
+    batch: rows.at(-1).e,
+  };
+}
+
+function useRun(run) {
+  if (!run) return;
+  activeId = run.id;
+  scene.jobs = run.rows.length;
+  scene.pos = run.pos;
+  focusedJob = run.pos || 1;
+  $("job-count").value = scene.jobs;
+}
+
+function updatePositionButtons() {
+  const container = $("positions");
+  if (container.children.length !== scene.jobs + 1) {
+    container.replaceChildren();
+    for (let pos = 0; pos <= scene.jobs; pos++) {
+      const button = makeNode("button", "", pos === 0 ? "全快" : String(pos));
+      button.style.width = pos === 0 ? "3.35rem" : "";
+      button.type = "button";
+      button.dataset.pos = String(pos);
+      button.setAttribute("aria-label", pos === 0 ? "全快工作" : "慢工作排第 " + pos + " 筆");
+      container.append(button);
+    }
+  }
+  for (const button of container.children) {
+    button.setAttribute("aria-pressed", Number(button.dataset.pos) === scene.pos);
+  }
+}
+
+function chooseMatchingRun() {
+  const matches = Array.from(runs.values()).filter((run) => run.pos === scene.pos && run.rows.length === scene.jobs);
+  if (!matches.some((run) => run.id === activeId)) activeId = matches[0]?.id ?? "";
+}
+
+function updateRunPicker() {
+  const picker = $("run-picker");
+  picker.replaceChildren();
+  if (!activeId) picker.add(new Option("選擇實測批次", ""));
+  for (const run of runs.values()) {
+    const pos = run.pos ? "第 " + run.pos + " 筆慢" : "全快";
+    picker.add(new Option(pos + " · " + (run.label ?? run.id), run.id));
+  }
+  picker.value = activeId;
+}
+
+function drawChart(target, rows, axisMax, label, tag) {
+  const container = $(target);
+  const head = makeNode("div", "chart-head");
+  head.append(makeNode("h2", "", label), makeNode("span", "chart-tag", tag));
+  container.replaceChildren(head);
+  if (!rows) {
+    const empty = makeNode("div", "empty");
+    const text = scene.pos === 0 ? "全快工作的實測資料" : "慢工作在第 " + scene.pos + " 筆的實測資料";
+    empty.append(makeNode("strong", "", text), makeNode("p", "", "在 VM 量測後，匯入相同情境的 CSV。"));
+    container.append(empty);
+    return;
+  }
+  const summary = metrics(rows);
+  const kpis = makeNode("div", "kpis");
+  for (const [name, value] of [["快工作平均等待", summary.fastWait], ["整批完成時間", summary.batch]]) {
+    const box = makeNode("div", "kpi");
+    box.append(makeNode("span", "", name), makeNode("strong", "", fmt(value) + (value === null ? "" : " ms")));
+    kpis.append(box);
+  }
+  const axis = makeNode("div", "timeline-row axis");
+  const labels = makeNode("div", "axis-labels");
+  const tickDigits = axisMax < 1 ? 3 : axisMax < 10 ? 2 : axisMax < 100 ? 1 : 0;
+  for (const step of [0, 1, 2, 3, 4]) labels.append(makeNode("span", "", fmt(axisMax * step / 4, tickDigits)));
+  axis.append(makeNode("span", "job-code", "工作"), labels, makeNode("span", "", "等待 ms"), makeNode("span", "", "回呼 ms"));
+  container.append(kpis, axis);
+  for (const row of rows) {
+    const job = makeNode("button", "timeline-row job" + (row.slow ? " is-slow" : ""));
+    job.type = "button";
+    job.dataset.job = String(row.n);
+    job.setAttribute("aria-pressed", row.n === focusedJob);
+    job.setAttribute("aria-label", label + " 第 " + row.n + " 筆，等待 " + fmt(row.s - row.q) + " ms，回呼 " + fmt(row.e - row.s) + " ms");
+    const track = makeNode("span", "track");
+    const segments = [[row.q, row.s, "wait"], [row.s, row.e, row.slow ? "slow" : "fast"]];
+    for (const [start, end, color] of segments) {
+      const segment = makeNode("i", "segment " + color);
+      segment.style.left = (start / axisMax * 100) + "%";
+      segment.style.width = ((end - start) / axisMax * 100) + "%";
+      track.append(segment);
+    }
+    job.append(makeNode("span", "job-code", String(row.n).padStart(2, "0") + (row.slow ? " 慢" : "")),
+               track, makeNode("span", "", fmt(row.s - row.q)), makeNode("span", "", fmt(row.e - row.s)));
+    container.append(job);
+  }
+}
+
+function showJob(theory, actual) {
+  const predicted = theory[focusedJob - 1];
+  const observed = actual?.[focusedJob - 1];
+  const panel = makeNode("div", "job-summary");
+  panel.append(makeNode("strong", "", "第 " + focusedJob + " 筆" + (predicted.slow ? "・慢工作" : "")),
+               makeNode("span", "", "模型｜開始 " + fmt(predicted.s) + " · 完成 " + fmt(predicted.e) + " ms"));
+  if (observed) {
+    panel.append(makeNode("span", "", "實測｜入列 " + fmt(observed.q) + " · 開始 " + fmt(observed.s) + " · 完成 " + fmt(observed.e) + " ms"),
+                 makeNode("span", "", "等待偏差 " + signed((observed.s - observed.q) - (predicted.s - predicted.q)) + " ms"));
+  }
+  $("job-details").replaceChildren(panel);
+}
+
+function updateCommands() {
+  const matchesModule = scene.pos > 0 && scene.fast === 20 && scene.slow === 250;
+  $("command-note").textContent = matchesModule
+    ? "在 ~/wqscope 執行。先啟動終端 A，等 READY 後再到終端 B 載入。CSV 存好後可匯回本頁。"
+    : "目前實驗模組使用 20／250 ms 的固定耗時，並要求一筆慢工作。請調成相符的情境，再複製 VM 指令。";
+  $("commands").hidden = !matchesModule;
+  $("commands").textContent = [
+    "# 終端 A",
+    "mkdir -p results",
+    'run_id="demo_pos' + scene.pos + '_$(date +%Y%m%d_%H%M%S)"',
+    'out="results/${run_id}.csv"',
+    'sudo /usr/bin/python3 -u tracer/wqtrace.py --csv --jobs ' + scene.jobs +
+      ' --slow-pos ' + scene.pos + ' --run-id "$run_id" > "$out.tmp" && mv -- "$out.tmp" "$out"',
+    "",
+    "# 終端 B（看到 READY 後）",
+    "sudo insmod ./kernel/wq_demo.ko jobs=" + scene.jobs + " slow_pos=" + scene.pos,
+    "sudo rmmod wq_demo",
+  ].join("\n");
+}
+
+function render() {
+  updatePositionButtons();
+  updateRunPicker();
+  const run = runs.get(activeId);
+  const theory = synth(scene);
+  const actual = run?.rows;
+  const maxDuration = Math.max(metrics(theory).batch, actual ? metrics(actual).batch : 0);
+  const magnitude = 10 ** (Math.floor(Math.log10(maxDuration)) - 1);
+  const axisMax = Math.ceil(maxDuration / (4 * magnitude)) * (4 * magnitude);
+  drawChart("predicted", theory, axisMax, "理論預測", "FIFO 模型");
+  drawChart("measured", actual, axisMax, "Linux 實測", run ? run.origin : "等待 CSV");
+  $("run-status").textContent = run
+    ? (run.origin === "Phase 6 實測" && (scene.fast !== 20 || scene.slow !== 250)
+      ? "本批實測使用 20／250 ms。左圖已依你設定的耗時重新預測。"
+      : run.id + " · " + run.rows.length + " 筆")
+    : "調整至相同位置與筆數，或匯入這次的 CSV。";
+  showJob(theory, actual);
+  updateCommands();
+}
+
+function recordEvidence() {
+  const recorded = [...runs.values()].filter((run) => run.origin === "Phase 6 實測");
+  const average = (pos, key) => mean(recorded.filter((run) => run.pos === pos).map((run) => metrics(run.rows)[key]));
+  const head = average(1, "fastWait");
+  const tail = average(10, "fastWait");
+  const results = [
+    ["快工作平均等待", fmt(100 * (1 - tail / head), 1) + "% ↓", fmt(head) + " → " + fmt(tail) + " ms"],
+    ["慢工作自身等待", signed(average(10, "slowWait") - average(1, "slowWait")) + " ms", ""],
+    ["整批完成時間", signed(average(10, "batch") - average(1, "batch")) + " ms", ""],
+  ];
+  for (const [name, value, detail] of results) {
+    const item = makeNode("div");
+    item.append(makeNode("span", "", name), makeNode("strong", "", value));
+    if (detail) item.append(makeNode("span", "", detail));
+    $("evidence-metrics").append(item);
+  }
+}
+
+function exportFile(name, type, text) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const anchor = makeNode("a");
+  anchor.href = url;
+  anchor.download = name;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+for (const entry of JSON.parse($("recorded-runs").textContent)) {
+  const records = entry.jobs.map(([n, q, s, e]) => ({ n, q: BigInt(q), s: BigInt(s), e: BigInt(e), slow: n === entry.pos }));
+  const run = validateRun(entry.id, records, "Phase 6 實測");
+  run.label = "Phase 6・第 " + entry.pair + " 對";
+  runs.set(run.id, run);
+}
+chooseMatchingRun();
+recordEvidence();
+render();
+
+$("positions").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-pos]");
+  if (!button) return;
+  scene.pos = Number(button.dataset.pos);
+  focusedJob = scene.pos || 1;
+  chooseMatchingRun();
+  render();
+});
+
+for (const [id, field] of [["job-count", "jobs"], ["fast-ms", "fast"], ["slow-ms", "slow"]]) {
+  $(id).addEventListener("input", (event) => {
+    const input = event.target;
+    if (!input.validity.valid || !Number.isFinite(input.valueAsNumber)) {
+      $("model-status").textContent = input.validationMessage;
+      $("model-status").classList.add("error");
+      return;
+    }
+    $("model-status").textContent = "FIFO 模型假設同時入列，回呼依序連續執行。";
+    $("model-status").classList.remove("error");
+    scene[field] = input.valueAsNumber;
+    scene.pos = Math.min(scene.pos, scene.jobs);
+    focusedJob = Math.min(focusedJob, scene.jobs);
+    chooseMatchingRun();
+    render();
+  });
+}
+$("run-picker").addEventListener("change", (event) => {
+  useRun(runs.get(event.target.value));
+  render();
+});
+$("import-csv").addEventListener("click", () => $("file-picker").click());
+$("file-picker").addEventListener("change", async (event) => {
+  const version = ++importVersion;
+  const files = [...event.target.files];
+  if (!files.length) return;
+  const status = $("import-status");
+  try {
+    if (files.some((file) => file.size > 3_000_000)) throw Error("請使用每份 3 MB 以下的 CSV。");
+    const incoming = (await Promise.all(files.map(async (file) => parseRuns(await file.text())))).flat();
+    if (version !== importVersion) return;
+    if (new Set(incoming.map((run) => run.id)).size !== incoming.length) throw Error("選取的 CSV 含同名批次。");
+    for (const run of incoming) {
+      const existing = runs.get(run.id);
+      if (existing && JSON.stringify(existing.rows) !== JSON.stringify(run.rows)) {
+        throw Error("批次 " + run.id + " 已存在，請給新的量測批次不同 ID。");
+      }
+    }
+    for (const run of incoming) {
+      if (!runs.has(run.id)) runs.set(run.id, run);
+    }
+    useRun(runs.get(incoming[0].id));
+    status.textContent = "已讀取 " + incoming.length + " 個批次。";
+    status.classList.remove("error");
+    render();
+  } catch (error) {
+    if (version !== importVersion) return;
+    status.textContent = error.message;
+    status.classList.add("error");
+  } finally {
+    if (version === importVersion) event.target.value = "";
+  }
+});
+for (const id of ["predicted", "measured"]) {
+  $(id).addEventListener("click", (event) => {
+    const row = event.target.closest("button[data-job]");
+    if (!row) return;
+    focusedJob = Number(row.dataset.job);
+    for (const button of document.querySelectorAll("button[data-job]")) {
+      button.setAttribute("aria-pressed", Number(button.dataset.job) === focusedJob);
+    }
+    showJob(synth(scene), runs.get(activeId)?.rows);
+  });
+}
+$("export-scenario").addEventListener("click", () => {
+  const scenario = {
+    queue_type: "ordered", work_count: scene.jobs, short_ms: scene.fast,
+    slow_ms: scene.slow, slow_position: scene.pos,
+  };
+  exportFile("scenario.json", "application/json", JSON.stringify(scenario, null, 2) + "\n");
+});
+$("export-model").addEventListener("click", () => {
+  const text = [
+    "job,job_type,slow_pos,queue_ms,start_ms,end_ms,wait_ms,callback_ms,total_ms",
+    ...synth(scene).map((row) => [
+      row.n, row.slow ? "slow" : "fast", scene.pos, row.q, row.s, row.e,
+      row.s - row.q, row.e - row.s, row.e - row.q,
+    ].map((value) => typeof value === "number" ? Number(value.toFixed(6)) : value).join(",")),
+  ].join("\n");
+  exportFile("predicted.csv", "text/csv;charset=utf-8", text + "\n");
+});
+</script>
+</body>
+</html>
